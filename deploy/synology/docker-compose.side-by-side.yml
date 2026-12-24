@@ -13,10 +13,10 @@
 
 services:
   adguardhome-autoptr:
+    # Matches the tag inside adguardhome-autoptr-v1.0.3-linux-amd64.tar.gz.
+    # Or pull directly from GitHub Container Registry:
+    #   image: ghcr.io/abbasids/adguardhome-autoptr:v1.0.3
     image: adguardhome-autoptr:v1.0.3
-    build:
-      context: ../..
-      dockerfile: Dockerfile
     container_name: adguardhome-autoptr-test
     restart: unless-stopped
     environment:

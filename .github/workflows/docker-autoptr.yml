@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 jobs:
@@ -36,7 +36,7 @@ jobs:
         id: meta
         run: echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push multi-arch image (amd64 + arm64)
+      - name: Build and push multi-arch image (amd64 + arm64) to GHCR
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -48,3 +48,57 @@ jobs:
             ghcr.io/${{ steps.meta.outputs.owner }}/adguardhome-autoptr:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Build and export local linux/amd64 Docker archive for Synology NAS
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: adguardhome-autoptr:v1.0.3
+          cache-from: type=gha
+
+      - name: Package downloadable Docker image and Synology deploy bundle
+        run: |
+          mkdir -p release-assets
+          docker save adguardhome-autoptr:v1.0.3 | gzip -9 > release-assets/adguardhome-autoptr-v1.0.3-linux-amd64.tar.gz
+          (cd deploy && zip -r ../release-assets/synology-adguardhome-autoptr-deploy.zip synology)
+          sha256sum release-assets/* > release-assets/SHA256SUMS.txt
+          ls -lh release-assets/
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: synology-adguardhome-autoptr-v1.0.3
+          path: release-assets/*
+
+      - name: Publish or update GitHub Release v1.0.3-autoptr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.3-autoptr"
+          NOTES=$(cat <<'EOF'
+          ## Custom AdGuard Home v1.0.3 — Automatic A/AAAA → PTR Reverse DNS
+
+          Built from `AdguardTeam/AdGuardHome` `v1.0.3` with automatic reverse DNS (`PTR`) synthesis and instant client hostname resolution from enabled `A` and `AAAA` DNS rewrites so you can retire Pi-hole completely.
+
+          ### Included Downloads (Synology DS718+ / DSM 7.3.2 `linux/amd64`)
+          - **`adguardhome-autoptr-v1.0.3-linux-amd64.tar.gz`** — Pre-built Docker image ready to upload directly into **Synology Container Manager → Image → Action → Import → Add from file** (or via SSH: `sudo docker load -i adguardhome-autoptr-v1.0.3-linux-amd64.tar.gz`).
+          - **`synology-adguardhome-autoptr-deploy.zip`** — Side-by-side (`5353`), `macvlan` (`53`), and production (`host`) Docker Compose stacks, Pi-hole `custom.list`/`pihole.toml` importer script, and setup guide.
+          - **`SHA256SUMS.txt`** — Checksums for verification.
+
+          ### Or Pull Directly from GHCR (amd64 + arm64)
+          ```bash
+          docker pull ghcr.io/${{ steps.meta.outputs.owner }}/adguardhome-autoptr:v1.0.3
+          ```
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --target "${{ github.sha }}" \
+              --title "AdGuard Home v1.0.3 (Auto-PTR Custom Build)" \
+              --notes "$NOTES"
+          fi
