@@ -148,6 +148,7 @@ func (clients *clientsContainer) Init(
 	sigHdlr.addClientStorage(clients.storage)
 
 	filteringConf.ApplyClientFiltering = clients.storage.ApplyClientFiltering
+	filteringConf.OnRewritesChanged = clients.storage.UpdateRewrites
 
 	return nil
 }

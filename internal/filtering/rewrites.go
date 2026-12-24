@@ -257,3 +257,98 @@ func cloneRewrites(entries []*LegacyRewrite) (clone []*LegacyRewrite) {
 
 	return clone
 }
+
+// isAutoPTREligible reports whether rw can synthesize a reverse DNS (PTR)
+// record.  Only enabled, non-wildcard A/AAAA records pointing to valid,
+// non-unspecified IP addresses qualify.
+func isAutoPTREligible(rw *LegacyRewrite) (ok bool) {
+	if rw == nil || !rw.Enabled {
+		return false
+	}
+
+	if rw.Type != dns.TypeA && rw.Type != dns.TypeAAAA {
+		return false
+	}
+
+	if !rw.IP.IsValid() || rw.IP.IsUnspecified() {
+		return false
+	}
+
+	if rw.Domain == "" || rw.Domain == "." || isWildcard(rw.Domain) {
+		return false
+	}
+
+	return true
+}
+
+// findPTRRewrites returns all unique domain names configured as enabled A/AAAA
+// rewrites pointing to ip, preserving configuration order.
+func findPTRRewrites(entries []*LegacyRewrite, ip netip.Addr) (hosts []string) {
+	if !ip.IsValid() || ip.IsUnspecified() {
+		return nil
+	}
+
+	target := ip.Unmap()
+	for _, e := range entries {
+		if !isAutoPTREligible(e) || e.IP.Unmap() != target {
+			continue
+		}
+
+		if !slices.Contains(hosts, e.Domain) {
+			hosts = append(hosts, e.Domain)
+		}
+	}
+
+	return hosts
+}
+
+// LookupRewritePTR returns all hostnames mapped to ip by enabled A/AAAA DNS
+// rewrites when both rewrites and automatic PTR generation are enabled.  It is
+// safe for concurrent use.
+func (d *DNSFilter) LookupRewritePTR(ip netip.Addr) (hosts []string) {
+	d.confMu.RLock()
+	defer d.confMu.RUnlock()
+
+	if !d.conf.RewritesEnabled || !d.conf.RewritesAutoPTR {
+		return nil
+	}
+
+	return findPTRRewrites(d.conf.Rewrites, ip)
+}
+
+// RewritePTRMap returns a map from IP address to ordered, deduplicated
+// hostnames for all enabled A/AAAA rewrites when both rewrites and automatic
+// PTR generation are enabled.  It is safe for concurrent use.
+func (d *DNSFilter) RewritePTRMap() (hosts map[netip.Addr][]string) {
+	d.confMu.RLock()
+	defer d.confMu.RUnlock()
+
+	hosts = map[netip.Addr][]string{}
+	if !d.conf.RewritesEnabled || !d.conf.RewritesAutoPTR {
+		return hosts
+	}
+
+	for _, e := range d.conf.Rewrites {
+		if !isAutoPTREligible(e) {
+			continue
+		}
+
+		ip := e.IP.Unmap()
+		if !slices.Contains(hosts[ip], e.Domain) {
+			hosts[ip] = append(hosts[ip], e.Domain)
+		}
+	}
+
+	return hosts
+}
+
+// notifyRewritesChanged invokes the OnRewritesChanged callback, if configured,
+// with the current auto-PTR mapping.
+func (d *DNSFilter) notifyRewritesChanged(ctx context.Context) {
+	if d.conf.OnRewritesChanged == nil {
+		return
+	}
+
+	d.conf.OnRewritesChanged(ctx, d.RewritePTRMap())
+}
+

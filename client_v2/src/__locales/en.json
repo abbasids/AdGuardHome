@@ -299,6 +299,8 @@
   "dns_rate_limit_value": "%value% req/s",
   "dns_rewrite_exists": "This DNS rewrite already exists",
   "dns_rewrites": "DNS rewrites",
+  "dns_rewrites_auto_ptr": "Auto-generate reverse DNS (PTR) records",
+  "dns_rewrites_auto_ptr_desc": "Automatically answer PTR reverse lookup queries and resolve client hostnames from enabled A and AAAA DNS rewrites",
   "dns_rewrites_desc": "Lists your custom DNS responses for specific domain names",
   "dns_server_addresses": "Server addresses",
   "dns_server_addresses_configured_in_file": "Server addresses are configured in the file <strong>%path%</strong>",

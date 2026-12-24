@@ -50,6 +50,7 @@ const (
 	SourceRDNS
 	SourceDHCP
 	SourceHostsFile
+	SourceRewrites
 	SourcePersistent
 )
 
@@ -69,6 +70,8 @@ func (cs Source) String() (s string) {
 		return "DHCP"
 	case SourceHostsFile:
 		return "etc/hosts"
+	case SourceRewrites:
+		return "DNS rewrites"
 	default:
 		return ""
 	}
@@ -109,6 +112,10 @@ type Runtime struct {
 	// there is no information from the source.  Empty non-nil slice indicates
 	// that the data from the source is present, but empty.
 	hostsFile []string
+
+	// rewrites is the information derived from DNS rewrites auto-PTR entries.
+	// nil indicates that there is no information from the source.
+	rewrites []string
 }
 
 // NewRuntime constructs a new runtime client.  ip must be valid IP address.
@@ -125,6 +132,8 @@ func (r *Runtime) Info() (cs Source, host string) {
 	info := []string{}
 
 	switch {
+	case r.rewrites != nil:
+		cs, info = SourceRewrites, r.rewrites
 	case r.hostsFile != nil:
 		cs, info = SourceHostsFile, r.hostsFile
 	case r.dhcp != nil:
@@ -161,6 +170,8 @@ func (r *Runtime) setInfo(cs Source, hosts []string) {
 		r.dhcp = hosts
 	case SourceHostsFile:
 		r.hostsFile = hosts
+	case SourceRewrites:
+		r.rewrites = hosts
 	}
 }
 
@@ -187,6 +198,8 @@ func (r *Runtime) unset(cs Source) {
 		r.dhcp = nil
 	case SourceHostsFile:
 		r.hostsFile = nil
+	case SourceRewrites:
+		r.rewrites = nil
 	}
 }
 
@@ -196,7 +209,8 @@ func (r *Runtime) isEmpty() (ok bool) {
 		r.arp == nil &&
 		r.rdns == nil &&
 		r.dhcp == nil &&
-		r.hostsFile == nil
+		r.hostsFile == nil &&
+		r.rewrites == nil
 }
 
 // Addr returns an IP address of the client.
@@ -217,5 +231,6 @@ func (r *Runtime) clone() (c *Runtime) {
 		rdns:      slices.Clone(r.rdns),
 		dhcp:      slices.Clone(r.dhcp),
 		hostsFile: slices.Clone(r.hostsFile),
+		rewrites:  slices.Clone(r.rewrites),
 	}
 }

@@ -1,0 +1,27 @@
+# Synology NAS Production Cutover Stack (Retiring Old AdGuard + Pi-hole)
+#
+# Use this once you have verified A records + automatic PTR lookups on the
+# side-by-side test instance and stopped your old AdGuard Home and Pi-hole
+# containers.
+#
+# Using `network_mode: host` preserves real LAN client IPs in AdGuard Home's
+# query log and dashboard (so auto-PTR client names match every LAN device!).
+# Note: Make sure Synology's own web UI (DSM) does not conflict with AdGuard's
+# configured `http.address` port (e.g., set AdGuard web UI to port 3000 or 8088).
+
+services:
+  adguardhome-autoptr:
+    image: adguardhome-autoptr:v1.0.3
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: adguardhome-autoptr
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - TZ=America/Los_Angeles
+    volumes:
+      - /volume1/docker/adguardhome-autoptr/work:/opt/adguardhome/work
+      - /volume1/docker/adguardhome-autoptr/conf:/opt/adguardhome/conf
+    cap_add:
+      - NET_BIND_SERVICE

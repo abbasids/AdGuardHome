@@ -1590,6 +1590,118 @@ func TestPTRResponseFromHosts(t *testing.T) {
 	}
 }
 
+func TestPTRResponseFromRewrites(t *testing.T) {
+	dhcp := &testDHCP{
+		OnEnabled:  func() (ok bool) { return false },
+		OnIPByHost: func(host string) (_ netip.Addr) { panic(testutil.UnexpectedCall(host)) },
+		OnHostByIP: func(ip netip.Addr) (host string) { return "" },
+	}
+
+	flt, err := filtering.New(&filtering.Config{
+		Logger:               testLogger,
+		ApplyClientFiltering: applyEmptyClientFiltering,
+		BlockedServices:      emptyFilteringBlockedServices(),
+		BlockingMode:         filtering.BlockingModeDefault,
+		BlockedResponseTTL:   60,
+		RewritesEnabled:      true,
+		RewritesAutoPTR:      true,
+		Rewrites: []*filtering.LegacyRewrite{{
+			Domain:  "nas.home.lan",
+			Answer:  "192.168.1.50",
+			Enabled: true,
+		}, {
+			Domain:  "plex.home.lan",
+			Answer:  "192.168.1.50",
+			Enabled: true,
+		}, {
+			Domain:  "nas6.home.lan",
+			Answer:  "fd00::50",
+			Enabled: true,
+		}, {
+			Domain:  "*.apps.home.lan",
+			Answer:  "192.168.1.60",
+			Enabled: true,
+		}},
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(flt.Close)
+
+	flt.SetEnabled(true)
+
+	s, err := NewServer(DNSCreateParams{
+		DHCPServer:  dhcp,
+		DNSFilter:   flt,
+		PrivateNets: netutil.SubnetSetFunc(netutil.IsLocallyServed),
+		Logger:      testLogger,
+		TLSManager:  testTLSManager,
+	})
+	require.NoError(t, err)
+
+	s.conf.UDPListenAddrs = []*net.UDPAddr{{}}
+	s.conf.TCPListenAddrs = []*net.TCPAddr{{}}
+	s.conf.UpstreamDNS = []string{"127.0.0.1:53"}
+	s.conf.TLSConf = &TLSConfig{}
+	s.conf.Config.EDNSClientSubnet = &EDNSClientSubnet{Enabled: false}
+	s.conf.Config.ClientsContainer = EmptyClientsContainer{}
+	s.conf.Config.UpstreamMode = proxy.UpstreamModeLoadBalance
+	s.conf.UsePrivateRDNS = false
+
+	ctx := testutil.ContextWithTimeout(t, testTimeout)
+	require.NoError(t, s.Prepare(ctx, &s.conf))
+	require.NoError(t, s.Start(ctx))
+	t.Cleanup(func() { s.Close(testutil.ContextWithTimeout(t, testTimeout)) })
+
+	addr := s.dnsProxy.Addr(proxy.ProtoUDP)
+
+	t.Run("forward_a_record", func(t *testing.T) {
+		req := createTestMessageWithType("nas.home.lan.", dns.TypeA)
+		resp, eerr := dns.Exchange(req, addr.String())
+		require.NoError(t, eerr)
+		require.Len(t, resp.Answer, 1)
+
+		aRec := testutil.RequireTypeAssert[*dns.A](t, resp.Answer[0])
+		assert.Equal(t, "192.168.1.50", aRec.A.String())
+	})
+
+	t.Run("reverse_ipv4_ptr", func(t *testing.T) {
+		req := createTestMessageWithType("50.1.168.192.in-addr.arpa.", dns.TypePTR)
+		resp, eerr := dns.Exchange(req, addr.String())
+		require.NoError(t, eerr)
+		require.Len(t, resp.Answer, 2)
+
+		ptr0 := testutil.RequireTypeAssert[*dns.PTR](t, resp.Answer[0])
+		ptr1 := testutil.RequireTypeAssert[*dns.PTR](t, resp.Answer[1])
+		assert.Equal(t, "nas.home.lan.", ptr0.Ptr)
+		assert.Equal(t, "plex.home.lan.", ptr1.Ptr)
+	})
+
+	t.Run("reverse_ipv6_ptr", func(t *testing.T) {
+		arpa := "0.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa."
+		req := createTestMessageWithType(arpa, dns.TypePTR)
+		resp, eerr := dns.Exchange(req, addr.String())
+		require.NoError(t, eerr)
+		require.Len(t, resp.Answer, 1)
+
+		ptr := testutil.RequireTypeAssert[*dns.PTR](t, resp.Answer[0])
+		assert.Equal(t, "nas6.home.lan.", ptr.Ptr)
+	})
+
+	t.Run("wildcard_not_returned_as_ptr", func(t *testing.T) {
+		req := createTestMessageWithType("60.1.168.192.in-addr.arpa.", dns.TypePTR)
+		resp, eerr := dns.Exchange(req, addr.String())
+		require.NoError(t, eerr)
+		assert.Equal(t, dns.RcodeNameError, resp.Rcode)
+		assert.Empty(t, resp.Answer)
+	})
+
+	t.Run("internal_exchange_resolves_without_private_rdns", func(t *testing.T) {
+		host, ttl, eerr := s.Exchange(ctx, netip.MustParseAddr("192.168.1.50"))
+		require.NoError(t, eerr)
+		assert.Equal(t, "nas.home.lan", host)
+		assert.Equal(t, 60*time.Second, ttl)
+	})
+}
+
 func TestNewServer(t *testing.T) {
 	// TODO(a.garipov): Consider moving away from the text-based error
 	// checks and onto a more structured approach.

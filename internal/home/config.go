@@ -250,6 +250,7 @@ var config = &configuration{
 		FiltersUpdateIntervalHours: 24,
 
 		RewritesEnabled: true,
+		RewritesAutoPTR: true,
 
 		ParentalEnabled:     false,
 		SafeBrowsingEnabled: false,

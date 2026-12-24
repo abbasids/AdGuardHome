@@ -1459,3 +1459,36 @@ func BenchmarkStorage_Find(b *testing.B) {
 	//	BenchmarkStorage_Find/subnet-8            	 7209050	       167.5 ns/op	     256 B/op	       2 allocs/op
 	//	BenchmarkStorage_Find/mac_address-8       	 5776131	       199.7 ns/op	     256 B/op	       3 allocs/op
 }
+
+func TestStorage_UpdateRewrites(t *testing.T) {
+	t.Parallel()
+
+	ctx := testutil.ContextWithTimeout(t, testTimeout)
+	storage, err := client.NewStorage(ctx, &client.StorageConfig{
+		BaseLogger: testLogger,
+		Logger:     testLogger,
+		DHCP:       client.EmptyDHCP{},
+	})
+	require.NoError(t, err)
+
+	ip := netip.MustParseAddr("192.168.1.50")
+
+	// Add an rDNS entry first, then ensure DNS rewrites take priority.
+	storage.UpdateAddress(ctx, ip, "old-rdns.local", nil)
+	require.True(t, compareRuntimeInfo(storage.ClientRuntime(ip), client.SourceRDNS, "old-rdns.local"))
+
+	storage.UpdateRewrites(ctx, map[netip.Addr][]string{
+		ip: {"nas.home.lan", "plex.home.lan"},
+	})
+	assert.True(t, compareRuntimeInfo(storage.ClientRuntime(ip), client.SourceRewrites, "nas.home.lan"))
+
+	// Updating rewrites replaces previous hostname cleanly.
+	storage.UpdateRewrites(ctx, map[netip.Addr][]string{
+		ip: {"synology.home.lan"},
+	})
+	assert.True(t, compareRuntimeInfo(storage.ClientRuntime(ip), client.SourceRewrites, "synology.home.lan"))
+
+	// Clearing rewrites falls back to rDNS.
+	storage.UpdateRewrites(ctx, map[netip.Addr][]string{})
+	assert.True(t, compareRuntimeInfo(storage.ClientRuntime(ip), client.SourceRDNS, "old-rdns.local"))
+}

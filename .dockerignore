@@ -1,0 +1,8 @@
+.git
+client_v2/node_modules
+build/static
+dist
+AdGuardHome
+deploy
+*.tar
+*.tar.gz

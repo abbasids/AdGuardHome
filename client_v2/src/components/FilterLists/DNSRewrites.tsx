@@ -112,6 +112,25 @@ export const DNSRewrites = () => {
                     inputClass={s.dnsRewritesSettingRowInput}
                 />
 
+                <SettingRow
+                    variant="switch"
+                    id="rewrite_auto_ptr_enabled"
+                    title={intl.getMessage('dns_rewrites_auto_ptr')}
+                    description={intl.getMessage('dns_rewrites_auto_ptr_desc')}
+                    descriptionClass={s.settingRowDesc}
+                    checked={rewritesState.autoPtr}
+                    disabled={isInitialSettingsLoad() || !rewritesState.enabled}
+                    onChange={(value: boolean) =>
+                        updateRewriteSettings({
+                            enabled: rewritesState.enabled,
+                            auto_ptr: value,
+                        })
+                    }
+                    align="center"
+                    class={s.dnsRewritesSettingRow}
+                    inputClass={s.dnsRewritesSettingRowInput}
+                />
+
                 <div class={cn(s.group, s.buttonGroup)}>
                     <PlusButton onClick={openAddRewiresModal} testId="add-rewrite">
                         {intl.getMessage('rewrite_add')}

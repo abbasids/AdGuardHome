@@ -28,6 +28,7 @@ import (
 	"github.com/AdguardTeam/golibs/hostsfile"
 	"github.com/AdguardTeam/golibs/logutil/slogutil"
 	"github.com/AdguardTeam/golibs/mathutil"
+	"github.com/AdguardTeam/golibs/netutil"
 	"github.com/AdguardTeam/golibs/syncutil"
 	"github.com/AdguardTeam/urlfilter"
 	"github.com/AdguardTeam/urlfilter/filterlist"
@@ -95,6 +96,10 @@ type Config struct {
 	// ClientID or client IP address, and applies it to the filtering settings.
 	// It must not be nil.
 	ApplyClientFiltering func(clientID string, cliAddr netip.Addr, setts *Settings) `yaml:"-"`
+
+	// OnRewritesChanged, if non-nil, is called whenever DNS rewrites or their
+	// auto-PTR settings change with the updated IP-to-hostnames map.
+	OnRewritesChanged func(ctx context.Context, hosts map[netip.Addr][]string) `yaml:"-"`
 
 	// BlockedServices is the configuration of blocked services.
 	// Per-client settings can override this configuration.
@@ -189,6 +194,11 @@ type Config struct {
 
 	// RewritesEnabled indicates whether legacy rewrites are applied.
 	RewritesEnabled bool `yaml:"rewrites_enabled"`
+
+	// RewritesAutoPTR indicates whether enabled A and AAAA rewrites
+	// automatically synthesize matching reverse DNS (PTR) records and client
+	// hostnames.
+	RewritesAutoPTR bool `yaml:"rewrites_auto_ptr"`
 
 	ParentalEnabled     bool `yaml:"parental_enabled"`
 	SafeBrowsingEnabled bool `yaml:"safebrowsing_enabled"`
@@ -559,6 +569,12 @@ func (d *DNSFilter) processRewrites(host string, qtype uint16) (res Result) {
 		return Result{}
 	}
 
+	if qtype == dns.TypePTR && d.conf.RewritesAutoPTR {
+		if ptrRes, ok := d.processAutoPTRRewrite(ctx, host); ok {
+			return ptrRes
+		}
+	}
+
 	rewrites, matched := findRewrites(d.conf.Rewrites, host, qtype)
 	if !matched {
 		return Result{}
@@ -567,6 +583,53 @@ func (d *DNSFilter) processRewrites(host string, qtype uint16) (res Result) {
 	res.Reason = Rewritten
 
 	return d.handleRewriteLoop(ctx, host, qtype, rewrites, matched, &res)
+}
+
+// processAutoPTRRewrite synthesizes a PTR [Result] from enabled A/AAAA rewrites
+// matching the reversed IP address encoded in host.  d.confMu must be held for
+// reading.
+func (d *DNSFilter) processAutoPTRRewrite(
+	ctx context.Context,
+	host string,
+) (res Result, ok bool) {
+	ip, err := netutil.IPFromReversedAddr(host)
+	if err != nil {
+		d.logger.DebugContext(
+			ctx,
+			"failed to parse ptr address for rewrite lookup",
+			"host", host,
+			slogutil.KeyError, err,
+		)
+
+		return Result{}, false
+	}
+
+	hosts := findPTRRewrites(d.conf.Rewrites, ip)
+	if len(hosts) == 0 {
+		return Result{}, false
+	}
+
+	vals := make([]rules.RRValue, 0, len(hosts))
+	rls := make([]*ResultRule, 0, len(hosts))
+	for _, h := range hosts {
+		vals = append(vals, h)
+		rls = append(rls, &ResultRule{
+			Text: fmt.Sprintf("%s -> %s (auto-PTR)", h, ip),
+		})
+	}
+
+	d.logger.DebugContext(ctx, "set auto-ptr rewrite", "host", host, "targets", hosts)
+
+	return Result{
+		DNSRewriteResult: &DNSRewriteResult{
+			Response: DNSRewriteResultResponse{
+				dns.TypePTR: vals,
+			},
+			RCode: dns.RcodeSuccess,
+		},
+		Rules:  rls,
+		Reason: Rewritten,
+	}, true
 }
 
 // handleRewriteLoop performs filtering rewrite processing based on the legacy
@@ -1024,6 +1087,8 @@ func New(c *Config, blockFilters []Filter) (d *DNSFilter, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("rewrites: preparing: %w", err)
 	}
+
+	d.notifyRewritesChanged(ctx)
 
 	if d.conf.BlockedServices != nil {
 		d.conf.BlockedServices.FilterUnknownIDs(ctx, d.logger)

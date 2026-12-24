@@ -1,0 +1,44 @@
+# Synology NAS Side-by-Side Test Stack (Dedicated LAN IP via Macvlan)
+#
+# Gives the new AdGuard Home instance its own IP on your LAN listening on
+# standard port 53 so you can point a single test laptop/phone at it without
+# touching your existing AdGuard Home or Pi-hole containers.
+#
+# BEFORE RUNNING:
+# 1. Check your Synology LAN interface name via SSH: `ip route | grep default`
+#    (usually `ovs_eth0` if Open vSwitch / VMM is enabled, otherwise `eth0` or `bond0`).
+# 2. Update subnet, gateway, parent, and ipv4_address below to match your LAN
+#    and pick an unused IP OUTSIDE your router's DHCP pool!
+# 3. Note: Due to Linux macvlan isolation, the Synology host itself cannot
+#    directly reach the macvlan IP unless you add a macvlan shim interface —
+#    test from any other device on your LAN (laptop/phone).
+
+services:
+  adguardhome-autoptr:
+    image: adguardhome-autoptr:v1.0.3
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: adguardhome-autoptr
+    restart: unless-stopped
+    environment:
+      - TZ=America/Los_Angeles
+    networks:
+      lan_macvlan:
+        ipv4_address: 192.168.1.53
+    volumes:
+      - /volume1/docker/adguardhome-autoptr/work:/opt/adguardhome/work
+      - /volume1/docker/adguardhome-autoptr/conf:/opt/adguardhome/conf
+    cap_add:
+      - NET_BIND_SERVICE
+
+networks:
+  lan_macvlan:
+    driver: macvlan
+    driver_opts:
+      parent: eth0 # Change to ovs_eth0 or bond0 if applicable on your Synology
+    ipam:
+      config:
+        - subnet: 192.168.1.0/24
+          gateway: 192.168.1.1
+          ip_range: 192.168.1.53/32

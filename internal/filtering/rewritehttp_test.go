@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"testing"
 
@@ -420,15 +420,8 @@ func rewriteEntriesToLegacyRewrites(entries []*rewriteJSON) (rw []*filtering.Leg
 
 func TestDNSFilter_HandleRewriteSettings(t *testing.T) {
 	const (
-		enabled = "enabled"
-
 		path       = "/control/rewrite/settings"
 		pathUpdate = path + "/update"
-	)
-
-	var (
-		wantEnabled  = fmt.Sprintf("{%q:%s}", enabled, "true")
-		wantDisabled = fmt.Sprintf("{%q:%s}", enabled, "false")
 	)
 
 	confUpdated := false
@@ -437,6 +430,8 @@ func TestDNSFilter_HandleRewriteSettings(t *testing.T) {
 			confUpdated = true
 		},
 	}
+
+	callbackCalls := 0
 	handlers := make(map[string]http.Handler)
 
 	d, err := filtering.New(&filtering.Config{
@@ -447,11 +442,16 @@ func TestDNSFilter_HandleRewriteSettings(t *testing.T) {
 				handlers[url] = handler
 			},
 		},
+		OnRewritesChanged: func(_ context.Context, _ map[netip.Addr][]string) {
+			callbackCalls++
+		},
 		RewritesEnabled: false,
+		RewritesAutoPTR: false,
 	}, nil)
 	require.NoError(t, err)
 
 	t.Cleanup(d.Close)
+	assert.Equal(t, 1, callbackCalls)
 
 	require.True(t, t.Run("register", func(t *testing.T) {
 		d.RegisterFilteringHandlers()
@@ -464,11 +464,11 @@ func TestDNSFilter_HandleRewriteSettings(t *testing.T) {
 		handlers[path].ServeHTTP(w, r)
 		require.Equal(t, http.StatusOK, w.Code)
 
-		assert.JSONEq(t, wantDisabled, w.Body.String())
+		assert.JSONEq(t, `{"enabled":false,"auto_ptr":false}`, w.Body.String())
 	}))
 
-	require.True(t, t.Run("update", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodPut, path, bytes.NewReader([]byte(wantEnabled)))
+	require.True(t, t.Run("update_enabled_only", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPut, pathUpdate, bytes.NewReader([]byte(`{"enabled":true}`)))
 		w := httptest.NewRecorder()
 		handlers[pathUpdate].ServeHTTP(w, r)
 		require.Equal(t, http.StatusOK, w.Code)
@@ -479,6 +479,22 @@ func TestDNSFilter_HandleRewriteSettings(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code)
 
 		assert.True(t, confUpdated)
-		assert.JSONEq(t, wantEnabled, w.Body.String())
+		assert.Equal(t, 2, callbackCalls)
+		assert.JSONEq(t, `{"enabled":true,"auto_ptr":false}`, w.Body.String())
+	}))
+
+	require.True(t, t.Run("update_auto_ptr_only", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPut, pathUpdate, bytes.NewReader([]byte(`{"auto_ptr":true}`)))
+		w := httptest.NewRecorder()
+		handlers[pathUpdate].ServeHTTP(w, r)
+		require.Equal(t, http.StatusOK, w.Code)
+
+		r = httptest.NewRequest(http.MethodGet, path, nil)
+		w = httptest.NewRecorder()
+		handlers[path].ServeHTTP(w, r)
+		require.Equal(t, http.StatusOK, w.Code)
+
+		assert.Equal(t, 3, callbackCalls)
+		assert.JSONEq(t, `{"enabled":true,"auto_ptr":true}`, w.Body.String())
 	}))
 }

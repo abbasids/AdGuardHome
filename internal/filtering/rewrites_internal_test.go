@@ -493,3 +493,135 @@ func TestLegacyRewrite_trailingDot(t *testing.T) {
 		})
 	}
 }
+
+func TestRewrites_autoPTR(t *testing.T) {
+	t.Parallel()
+
+	d, _ := newForTest(t, &Config{
+		RewritesEnabled: true,
+		RewritesAutoPTR: true,
+		Rewrites: []*LegacyRewrite{{
+			Domain:  "nas.home.lan",
+			Answer:  "192.168.1.50",
+			Enabled: true,
+		}, {
+			Domain:  "plex.home.lan",
+			Answer:  "192.168.1.50",
+			Enabled: true,
+		}, {
+			Domain:  "NAS.HOME.LAN.",
+			Answer:  "192.168.1.50",
+			Enabled: true,
+		}, {
+			Domain:  "nas6.home.lan",
+			Answer:  "fd00::50",
+			Enabled: true,
+		}, {
+			Domain:  "*.apps.home.lan",
+			Answer:  "192.168.1.60",
+			Enabled: true,
+		}, {
+			Domain:  "disabled.home.lan",
+			Answer:  "192.168.1.70",
+			Enabled: false,
+		}, {
+			Domain:  "blocked.example",
+			Answer:  "0.0.0.0",
+			Enabled: true,
+		}, {
+			Domain:  "blocked6.example",
+			Answer:  "::",
+			Enabled: true,
+		}, {
+			Domain:  "alias.home.lan",
+			Answer:  "nas.home.lan",
+			Enabled: true,
+		}, {
+			Domain:  "except.home.lan",
+			Answer:  "A",
+			Enabled: true,
+		}},
+	}, nil)
+	t.Cleanup(d.Close)
+
+	t.Run("ipv4_multiple_deduped", func(t *testing.T) {
+		r := d.processRewrites("50.1.168.192.in-addr.arpa", dns.TypePTR)
+		require.Equal(t, Rewritten, r.Reason)
+		require.NotNil(t, r.DNSRewriteResult)
+		assert.Equal(t, dns.RcodeSuccess, r.DNSRewriteResult.RCode)
+		assert.Equal(t, []any{"nas.home.lan", "plex.home.lan"}, r.DNSRewriteResult.Response[dns.TypePTR])
+	})
+
+	t.Run("ipv6_ptr", func(t *testing.T) {
+		arpa := "0.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa"
+		r := d.processRewrites(arpa, dns.TypePTR)
+		require.Equal(t, Rewritten, r.Reason)
+		require.NotNil(t, r.DNSRewriteResult)
+		assert.Equal(t, []any{"nas6.home.lan"}, r.DNSRewriteResult.Response[dns.TypePTR])
+	})
+
+	t.Run("wildcard_ignored", func(t *testing.T) {
+		r := d.processRewrites("60.1.168.192.in-addr.arpa", dns.TypePTR)
+		assert.Equal(t, NotFilteredNotFound, r.Reason)
+	})
+
+	t.Run("disabled_ignored", func(t *testing.T) {
+		r := d.processRewrites("70.1.168.192.in-addr.arpa", dns.TypePTR)
+		assert.Equal(t, NotFilteredNotFound, r.Reason)
+	})
+
+	t.Run("unspecified_ipv4_ignored", func(t *testing.T) {
+		r := d.processRewrites("0.0.0.0.in-addr.arpa", dns.TypePTR)
+		assert.Equal(t, NotFilteredNotFound, r.Reason)
+	})
+
+	t.Run("unspecified_ipv6_ignored", func(t *testing.T) {
+		arpa := "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa"
+		r := d.processRewrites(arpa, dns.TypePTR)
+		assert.Equal(t, NotFilteredNotFound, r.Reason)
+	})
+
+	t.Run("unknown_ip_not_found", func(t *testing.T) {
+		r := d.processRewrites("99.1.168.192.in-addr.arpa", dns.TypePTR)
+		assert.Equal(t, NotFilteredNotFound, r.Reason)
+	})
+
+	t.Run("lookup_and_map", func(t *testing.T) {
+		ip4 := netip.MustParseAddr("192.168.1.50")
+		ip6 := netip.MustParseAddr("fd00::50")
+
+		assert.Equal(t, []string{"nas.home.lan", "plex.home.lan"}, d.LookupRewritePTR(ip4))
+		assert.Equal(t, []string{"nas6.home.lan"}, d.LookupRewritePTR(ip6))
+		assert.Nil(t, d.LookupRewritePTR(netip.MustParseAddr("192.168.1.60")))
+
+		wantMap := map[netip.Addr][]string{
+			ip4: {"nas.home.lan", "plex.home.lan"},
+			ip6: {"nas6.home.lan"},
+		}
+		assert.Equal(t, wantMap, d.RewritePTRMap())
+	})
+
+	t.Run("disabled_auto_ptr", func(t *testing.T) {
+		dOff, _ := newForTest(t, &Config{
+			RewritesEnabled: true,
+			RewritesAutoPTR: false,
+			Rewrites: []*LegacyRewrite{{
+				Domain:  "nas.home.lan",
+				Answer:  "192.168.1.50",
+				Enabled: true,
+			}},
+		}, nil)
+		t.Cleanup(dOff.Close)
+
+		// Forward A rewrite still works.
+		rA := dOff.processRewrites("nas.home.lan", dns.TypeA)
+		assert.Equal(t, Rewritten, rA.Reason)
+
+		// Auto-PTR is disabled.
+		rPTR := dOff.processRewrites("50.1.168.192.in-addr.arpa", dns.TypePTR)
+		assert.Equal(t, NotFilteredNotFound, rPTR.Reason)
+		assert.Nil(t, dOff.LookupRewritePTR(netip.MustParseAddr("192.168.1.50")))
+		assert.Empty(t, dOff.RewritePTRMap())
+	})
+}
+

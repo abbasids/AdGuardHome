@@ -2918,12 +2918,14 @@
     'RewriteSettings':
       'type': 'object'
       'description': 'DNS rewrite settings'
-      'required':
-      - 'enabled'
       'properties':
         'enabled':
           'type': 'boolean'
           'description': 'indicates whether rewrites are applied'
+          'example': true
+        'auto_ptr':
+          'type': 'boolean'
+          'description': 'indicates whether enabled A and AAAA rewrites automatically generate reverse DNS (PTR) records and client hostnames'
           'example': true
     'BlockedServicesAll':
       'properties':

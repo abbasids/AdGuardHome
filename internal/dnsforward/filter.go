@@ -61,10 +61,16 @@ func (s *Server) filterDNSRequest(
 	}
 
 	switch res.Reason {
-	case
-		filtering.FilteredSafeSearch,
-		filtering.Rewritten:
+	case filtering.FilteredSafeSearch:
 		pctx.Res = s.getCNAMEWithIPs(ctx, req, res.IPList, res.CanonName)
+	case filtering.Rewritten:
+		if res.DNSRewriteResult != nil {
+			if err = s.filterDNSRewrite(ctx, req, res, pctx); err != nil {
+				return nil, err
+			}
+		} else {
+			pctx.Res = s.getCNAMEWithIPs(ctx, req, res.IPList, res.CanonName)
+		}
 	case
 		filtering.RewrittenAutoHosts,
 		filtering.RewrittenRule:

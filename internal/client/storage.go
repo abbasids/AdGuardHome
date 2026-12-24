@@ -390,6 +390,34 @@ func (s *Storage) UpdateDHCP(ctx context.Context) {
 	)
 }
 
+// UpdateRewrites updates [SourceRewrites] runtime client information from the
+// current DNS rewrites auto-PTR mapping.
+func (s *Storage) UpdateRewrites(ctx context.Context, hosts map[netip.Addr][]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	src := SourceRewrites
+	s.runtimeIndex.clearSource(src)
+
+	added := 0
+	for addr, names := range hosts {
+		if len(names) == 0 {
+			continue
+		}
+
+		s.runtimeIndex.setInfo(addr, src, []string{names[0]})
+		added++
+	}
+
+	removed := s.runtimeIndex.removeEmpty()
+	s.logger.DebugContext(
+		ctx,
+		"updating client aliases from dns rewrites",
+		"added", added,
+		"removed", removed,
+	)
+}
+
 // setWHOISInfo sets the WHOIS information for a runtime client.  wi must not be
 // nil.  s.mu must be locked.
 func (s *Storage) setWHOISInfo(ctx context.Context, ip netip.Addr, wi *whois.Info) {
@@ -702,9 +730,9 @@ func (s *Storage) ClientRuntime(ip netip.Addr) (rc *Runtime) {
 		return rc.clone()
 	}
 
-	// SourceHostsFile > SourceDHCP, so return immediately if the client is from
-	// the hosts file.
-	if rc != nil && rc.hostsFile != nil {
+	// SourceRewrites > SourceHostsFile > SourceDHCP, so return immediately if
+	// the client is from DNS rewrites or the hosts file.
+	if rc != nil && (rc.rewrites != nil || rc.hostsFile != nil) {
 		return rc.clone()
 	}
 

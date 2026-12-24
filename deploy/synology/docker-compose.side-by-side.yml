@@ -1,0 +1,36 @@
+# Synology NAS Side-by-Side Test Stack (Alternate Ports)
+#
+# Runs completely alongside your existing AdGuard Home (port 53) and Pi-hole
+# without conflicting ports or disrupting live home DNS.
+#
+# First-run setup wizard: http://<SYNOLOGY_IP>:3080
+#   - Set Web Admin Interface port to 80 (mapped to host 8088)
+#   - Set DNS Server port to 53 (mapped to host 5353)
+#
+# Test forward A + automatic reverse PTR:
+#   dig @<SYNOLOGY_IP> -p 5353 nas.home.lan A
+#   dig @<SYNOLOGY_IP> -p 5353 -x 192.168.1.50
+
+services:
+  adguardhome-autoptr:
+    image: adguardhome-autoptr:v1.0.3
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: adguardhome-autoptr-test
+    restart: unless-stopped
+    environment:
+      - TZ=America/Los_Angeles
+    ports:
+      # DNS test port (change to 53:53 when retiring old AdGuard)
+      - "5353:53/tcp"
+      - "5353:53/udp"
+      # Initial setup wizard (only needed on first run)
+      - "3080:3000/tcp"
+      # Admin web UI after setup
+      - "8088:80/tcp"
+    volumes:
+      - /volume1/docker/adguardhome-autoptr/work:/opt/adguardhome/work
+      - /volume1/docker/adguardhome-autoptr/conf:/opt/adguardhome/conf
+    cap_add:
+      - NET_BIND_SERVICE

@@ -408,6 +408,14 @@ func (s *Server) Exchange(
 	s.serverLock.RLock()
 	defer s.serverLock.RUnlock()
 
+	if s.dnsFilter != nil {
+		if hosts := s.dnsFilter.LookupRewritePTR(ip); len(hosts) > 0 {
+			ttl = time.Duration(s.dnsFilter.BlockedResponseTTL()) * time.Second
+
+			return hosts[0], ttl, nil
+		}
+	}
+
 	// TODO(e.burkov):  Migrate to [netip.Addr] already.
 	arpa, err := netutil.IPToReversedAddr(ip.AsSlice())
 	if err != nil {

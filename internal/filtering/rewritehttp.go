@@ -21,10 +21,11 @@ type rewriteEntryJSON struct {
 // rewriteSettings contains DNS rewrite settings.
 type rewriteSettings struct {
 	// Enabled indicates whether legacy rewrites are applied.
-	//
-	// TODO(s.chzhen):  Consider using [aghalg.NullBool] so "{}" won't
-	// accidentally disable rewrites on decode.
-	Enabled bool `json:"enabled"`
+	Enabled aghalg.NullBool `json:"enabled"`
+
+	// AutoPTR indicates whether A and AAAA rewrites automatically generate
+	// reverse DNS (PTR) records and client hostnames.
+	AutoPTR aghalg.NullBool `json:"auto_ptr,omitempty"`
 }
 
 // handleRewriteList is the handler for the GET /control/rewrite/list HTTP API.
@@ -93,6 +94,7 @@ func (d *DNSFilter) handleRewriteAdd(w http.ResponseWriter, r *http.Request) {
 		)
 	}()
 
+	d.notifyRewritesChanged(ctx)
 	d.conf.ConfModifier.Apply(ctx)
 }
 
@@ -114,29 +116,32 @@ func (d *DNSFilter) handleRewriteDelete(w http.ResponseWriter, r *http.Request) 
 		Domain: jsent.Domain,
 		Answer: jsent.Answer,
 	}
-	arr := []*LegacyRewrite{}
 
-	defer d.conf.ConfModifier.Apply(ctx)
+	func() {
+		d.confMu.Lock()
+		defer d.confMu.Unlock()
 
-	d.confMu.Lock()
-	defer d.confMu.Unlock()
+		arr := []*LegacyRewrite{}
+		for _, ent := range d.conf.Rewrites {
+			if !ent.equal(entDel) {
+				arr = append(arr, ent)
 
-	for _, ent := range d.conf.Rewrites {
-		if !ent.equal(entDel) {
-			arr = append(arr, ent)
+				continue
+			}
 
-			continue
+			l.DebugContext(
+				ctx,
+				"removed rewrite element",
+				"domain", ent.Domain,
+				"answer", ent.Answer,
+			)
 		}
 
-		l.DebugContext(
-			ctx,
-			"removed rewrite element",
-			"domain", ent.Domain,
-			"answer", ent.Answer,
-		)
-	}
+		d.conf.Rewrites = arr
+	}()
 
-	d.conf.Rewrites = arr
+	d.notifyRewritesChanged(ctx)
+	d.conf.ConfModifier.Apply(ctx)
 }
 
 // rewriteUpdateJSON is a struct for JSON object with rewrite rule update info.
@@ -177,53 +182,57 @@ func (d *DNSFilter) handleRewriteUpdate(w http.ResponseWriter, r *http.Request) 
 	}
 
 	index := -1
-	defer func() {
-		if index >= 0 {
-			d.conf.ConfModifier.Apply(ctx)
+	func() {
+		d.confMu.Lock()
+		defer d.confMu.Unlock()
+
+		index = slices.IndexFunc(d.conf.Rewrites, rwDel.equal)
+		if index == -1 {
+			aghhttp.ErrorAndLog(ctx, l, r, w, http.StatusBadRequest, "target rule not found")
+
+			return
 		}
+
+		rwDel.Enabled = d.conf.Rewrites[index].Enabled
+		if updateJSON.Update.Enabled == aghalg.NBNull {
+			rwAdd.Enabled = rwDel.Enabled
+		} else {
+			rwAdd.Enabled = updateJSON.Update.Enabled == aghalg.NBTrue
+		}
+
+		d.conf.Rewrites = slices.Replace(d.conf.Rewrites, index, index+1, rwAdd)
+
+		l.DebugContext(
+			ctx,
+			"removed rewrite element",
+			"domain", rwDel.Domain,
+			"answer", rwDel.Answer,
+			"enabled", rwDel.Enabled,
+		)
+		l.DebugContext(
+			ctx,
+			"added rewrite element",
+			"domain", rwAdd.Domain,
+			"answer", rwAdd.Answer,
+			"enabled", rwAdd.Enabled,
+		)
 	}()
 
-	d.confMu.Lock()
-	defer d.confMu.Unlock()
-
-	index = slices.IndexFunc(d.conf.Rewrites, rwDel.equal)
-	if index == -1 {
-		aghhttp.ErrorAndLog(ctx, l, r, w, http.StatusBadRequest, "target rule not found")
-
-		return
+	if index >= 0 {
+		d.notifyRewritesChanged(ctx)
+		d.conf.ConfModifier.Apply(ctx)
 	}
-
-	rwDel.Enabled = d.conf.Rewrites[index].Enabled
-	if updateJSON.Update.Enabled == aghalg.NBNull {
-		rwAdd.Enabled = rwDel.Enabled
-	} else {
-		rwAdd.Enabled = updateJSON.Update.Enabled == aghalg.NBTrue
-	}
-
-	d.conf.Rewrites = slices.Replace(d.conf.Rewrites, index, index+1, rwAdd)
-
-	l.DebugContext(
-		ctx,
-		"removed rewrite element",
-		"domain", rwDel.Domain,
-		"answer", rwDel.Answer,
-		"enabled", rwDel.Enabled,
-	)
-	l.DebugContext(
-		ctx,
-		"added rewrite element",
-		"domain", rwAdd.Domain,
-		"answer", rwAdd.Answer,
-		"enabled", rwAdd.Enabled,
-	)
 }
 
 // handleRewriteSettings is the handler for the GET /control/rewrite/settings
 // HTTP API.
 func (d *DNSFilter) handleRewriteSettings(w http.ResponseWriter, r *http.Request) {
+	d.confMu.RLock()
 	resp := &rewriteSettings{
-		Enabled: protectedBool(d.confMu, &d.conf.RewritesEnabled),
+		Enabled: aghalg.BoolToNullBool(d.conf.RewritesEnabled),
+		AutoPTR: aghalg.BoolToNullBool(d.conf.RewritesAutoPTR),
 	}
+	d.confMu.RUnlock()
 
 	aghhttp.WriteJSONResponseOK(r.Context(), d.logger, w, r, resp)
 }
@@ -241,6 +250,19 @@ func (d *DNSFilter) handleRewriteSettingsUpdate(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	setProtectedBool(d.confMu, &d.conf.RewritesEnabled, req.Enabled)
+	func() {
+		d.confMu.Lock()
+		defer d.confMu.Unlock()
+
+		if req.Enabled != aghalg.NBNull {
+			d.conf.RewritesEnabled = req.Enabled == aghalg.NBTrue
+		}
+
+		if req.AutoPTR != aghalg.NBNull {
+			d.conf.RewritesAutoPTR = req.AutoPTR == aghalg.NBTrue
+		}
+	}()
+
+	d.notifyRewritesChanged(ctx)
 	d.conf.ConfModifier.Apply(ctx)
 }

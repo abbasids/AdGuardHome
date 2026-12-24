@@ -25,6 +25,7 @@ type RewritesState = {
     currentRewrite: RewriteEntry;
     list: (RewriteEntry & { enabled?: boolean })[];
     enabled: boolean;
+    autoPtr: boolean;
 };
 
 const initialState: RewritesState = {
@@ -39,6 +40,7 @@ const initialState: RewritesState = {
     currentRewrite: {},
     list: [],
     enabled: true,
+    autoPtr: true,
 };
 
 const [state, setState] = createStore<RewritesState>(initialState);
@@ -134,7 +136,11 @@ export const getRewriteSettings = async () => {
     setState('processingSettings', true);
     try {
         const data = await rewriteSettingsGet();
-        setState({ enabled: data.enabled ?? true, processingSettings: false });
+        setState({
+            enabled: data.enabled ?? true,
+            autoPtr: data.auto_ptr ?? true,
+            processingSettings: false,
+        });
     } catch (error) {
         addErrorToast({ error });
         setState('processingSettings', false);
@@ -154,7 +160,14 @@ export const updateRewriteSettings = async (values: RewriteSettings) => {
     setState('processingSettings', true);
     try {
         await rewriteSettingsUpdate(values);
-        setState({ ...values, processingSettings: false });
+        const nextState: Partial<RewritesState> = { processingSettings: false };
+        if (values.enabled !== undefined) {
+            nextState.enabled = values.enabled;
+        }
+        if (values.auto_ptr !== undefined) {
+            nextState.autoPtr = values.auto_ptr;
+        }
+        setState(nextState);
     } catch (error) {
         addErrorToast({ error });
         setState('processingSettings', false);
